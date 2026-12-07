@@ -6,7 +6,7 @@ AI-powered COD order confirmation for Pakistani e-commerce.
 |---|---|---|
 | [`backend/`](backend/README.md) | Laravel 12 API + MySQL: catalog, orders, status, activity | 8000 |
 | [`orvello/`](orvello/README.md) | Next.js: storefront + merchant dashboard (incl. the AI call UI) | 3000 |
-| [`voice/`](voice/README.md) | FastAPI voice agent: faster-whisper → LangGraph (Groq) → ElevenLabs | 8001 |
+| [`voice/`](voice/README.md) | FastAPI voice agent: Groq Whisper → LangGraph (OpenAI GPT-6 Luna, Groq backup) → ElevenLabs | 8001 |
 
 ## First-time setup (after cloning)
 
@@ -49,12 +49,20 @@ Then fill in the env files. Secrets are never in the repository, so each person 
 |---|---|---|
 | `ORVELLO_DASHBOARD_TOKEN` | `backend/.env`, `orvello/.env.local`, `voice/.env` | Any long random string, **the same in all three** |
 | `VOICE_CALL_SECRET` / `CALL_TOKEN_SECRET` | `orvello/.env.local` / `voice/.env` | Any long random string, the same in both |
-| `GROQ_API_KEY` | `voice/.env` | Free key from [console.groq.com](https://console.groq.com) (the agent's brain) |
+| `OPENAI_API_KEY` | `voice/.env` | Paid key from [platform.openai.com](https://platform.openai.com/api-keys): the agent's main brain, **GPT-6 Luna** in fast mode (`OPENAI_MODEL=gpt-6-luna`, `OPENAI_REASONING_EFFORT=none`). Optional: without it Groq is the brain |
+| `GROQ_API_KEY` | `voice/.env` | Free key from [console.groq.com](https://console.groq.com): speech-to-text (Whisper large-v3, `STT_PROVIDER=groq`) and the backup brain if Luna fails |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | `voice/.env` | From [elevenlabs.io](https://elevenlabs.io) (the agent's voice) |
 | `WHATSAPP_DRIVER=greenapi`, `GREEN_API_*` | `backend/.env` (and `GREEN_API_*` in `orvello/.env.local` for WhatsApp calls) | Optional, from [green-api.com](https://green-api.com) |
 | `STORE_NAME` | `voice/.env` | The store name the agent says on calls |
 
 A random string for the tokens: `php -r "echo bin2hex(random_bytes(24));"`
+
+**The agent's brain (LLM).** Every customer reply is understood by an LLM through LangChain structured output, in
+this order: **OpenAI GPT-6 Luna** (if `OPENAI_API_KEY` is set) → **Groq** `gpt-oss-20b` (if `GROQ_API_KEY` is set) →
+keyword rules, so a call never stalls when an API fails or hits a limit. `LLM_PROVIDER=groq` in `voice/.env` makes Groq
+the main one again. `GET http://127.0.0.1:8001/health` shows the active brain (`"llm": "openai:gpt-6-luna"`).
+To compare the two on real replies (speed and accuracy): `cd voice; .\.venv\Scripts\python.exe scripts\compare_llm.py`.
+Nothing runs on the laptop itself: speech-to-text, the LLM and the voice are all APIs.
 
 ## Run everything
 
