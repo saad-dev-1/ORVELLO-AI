@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, status
 
-from .agent.analyzer import Analyzer, GroqAnalyzer, RuleAnalyzer
+from .agent.analyzer import Analyzer, LLMAnalyzer, RuleAnalyzer, groq_llm, openai_llm
 from .config import Settings, get_settings
 from .orvello import OrvelloClient
 from .security import InvalidToken, verify_call_token
@@ -20,16 +20,33 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("orvello.voice")
 
 
+def build_analyzer(settings: Settings) -> Analyzer:
+    """Main LLM first (LLM_PROVIDER, default OpenAI when its key is set), the other as backup, then keywords."""
+    make = {
+        "openai": lambda: (
+            f"openai:{settings.openai_model}",
+            openai_llm(settings.openai_api_key, settings.openai_model, settings.openai_reasoning_effort),
+        ),
+        "groq": lambda: (f"groq:{settings.groq_model}", groq_llm(settings.groq_api_key, settings.groq_model)),
+    }
+    backends = []
+    for provider in settings.llm_order:
+        try:
+            backends.append(make[provider]())
+        except Exception as exc:  # e.g. a missing client package: skip that provider, keep the call working
+            log.error("Could not set up the %s LLM: %s", provider, exc)
+    if not backends:
+        return RuleAnalyzer()
+    log.info("LLM order: %s → keywords", " → ".join(name for name, _ in backends))
+    return LLMAnalyzer(backends, settings.store_name)
+
+
 class Services:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.stt = SpeechToText(settings)
         self.tts = ElevenLabsTTS(settings) if settings.tts_enabled else None
-        self.analyzer: Analyzer = (
-            GroqAnalyzer(settings.groq_api_key, settings.groq_model, settings.store_name)
-            if settings.llm_enabled
-            else RuleAnalyzer()
-        )
+        self.analyzer: Analyzer = build_analyzer(settings)
         self.orvello = OrvelloClient(settings)
 
     async def aclose(self) -> None:
@@ -45,7 +62,7 @@ async def lifespan(app: FastAPI):
     services = Services(settings)
     app.state.services = services
     if not settings.llm_enabled:
-        log.warning("GROQ_API_KEY not set — using the keyword fallback instead of the LLM")
+        log.warning("No OPENAI_API_KEY / GROQ_API_KEY — using the keyword fallback instead of the LLM")
     if not settings.tts_enabled:
         log.warning("ELEVENLABS_API_KEY / ELEVENLABS_VOICE_ID not set — text-only replies")
     if settings.whisper_preload:

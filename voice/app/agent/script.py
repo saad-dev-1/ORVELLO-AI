@@ -70,6 +70,22 @@ class EnglishScript:
     def hold(self) -> str:
         return "Sure, I'm listening."
 
+    def after_filler(self, stage: str) -> str:
+        return self.reask(stage)
+
+    def off_topic(self, stage: str, store: str) -> str:
+        return f"I'm calling from {store} only about your order. " + self.reask(stage)
+
+    def carry_on(self, stage: str) -> str:
+        return "Alright. " + self.reask(stage)
+
+    def verify(self, pending: str | None) -> str:
+        return {
+            "cancelled": "Just to be sure, should I cancel your order? Please say yes or no.",
+            "callback": "No problem. Should we call you back a little later?",
+            "wrong_number": "Just to be sure, you did not place this order, is that right?",
+        }.get(pending or "", "Just to be sure, shall I confirm your order? Please say yes or no.")
+
     def speakable(self, answer: str) -> str:
         return answer
 
@@ -137,6 +153,23 @@ class UrduScript:
 
     def hold(self) -> str:
         return f"جی، میں سن {self._g('رہا', 'رہی')} ہوں۔"
+
+    def after_filler(self, stage: str) -> str:
+        return "جی، " + self.reask(stage)
+
+    def off_topic(self, stage: str, store: str) -> str:
+        return f"میں {store} سے صرف آپ کے آرڈر کے بارے میں بات کر {self._g('رہا', 'رہی')} ہوں۔ " + self.reask(stage)
+
+    def carry_on(self, stage: str) -> str:
+        return "ٹھیک ہے۔ " + self.reask(stage)
+
+    def verify(self, pending: str | None) -> str:
+        sure = f"تسلی کے لیے پوچھ {self._g('رہا', 'رہی')} ہوں،"
+        return {
+            "cancelled": f"{sure} کیا میں آپ کا آرڈر کینسل کر دوں؟ جی ہاں یا نہیں؟",
+            "callback": "کوئی بات نہیں۔ کیا ہم آپ کو تھوڑی دیر بعد دوبارہ کال کر لیں؟",
+            "wrong_number": f"{sure} کیا یہ آرڈر آپ نے نہیں دیا؟",
+        }.get(pending or "", f"{sure} کیا میں آپ کا آرڈر کنفرم کر دوں؟ جی ہاں یا نہیں؟")
 
     def speakable(self, answer: str) -> str:
         # Urdu voices misread digits ("2 سے 5 دن") — spell them out.

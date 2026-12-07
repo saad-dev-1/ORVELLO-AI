@@ -34,6 +34,11 @@ const LIVE = new Set<WaCallState>(["inc-call", "out-call", "on-call"]);
 const MEDIA_SETTLE_MS = 700;
 // If no packets show up (stats unavailable, silent line), start anyway after this long.
 const MEDIA_WAIT_MAX_MS = 5000;
+// The callsRtc socket can drop mid-call (idle timeout, network blip) while the audio itself, which is
+// peer-to-peer WebRTC, keeps flowing. Reconnect it this many times before giving up on the call.
+const MAX_SIGNALLING_RECONNECTS = 8;
+// WebRTC "disconnected" often recovers by itself; only end the call if it lasts this long.
+const MEDIA_LOST_MS = 10_000;
 
 export class WhatsAppCallBridge {
   #api: GreenApi;
@@ -47,6 +52,8 @@ export class WhatsAppCallBridge {
   #onCall = false;
   #mediaReady = false;
   #mediaWatch: ReturnType<typeof setInterval> | null = null;
+  #mediaLost: ReturnType<typeof setTimeout> | null = null;
+  #reconnects = 0;
   #closed = false;
 
   constructor(api: GreenApi, events: WaBridgeEvents) {
@@ -124,12 +131,36 @@ export class WhatsAppCallBridge {
           ? `WhatsApp calls were refused: ${e.reason || "calls are not enabled on this GREEN-API instance"}.`
           : "Lost the connection to WhatsApp calls.";
         if (!opened) reject(new Error(why));
+        else if (!refused && this.#audioAlive()) this.#reconnect();
         else {
           this.#events.onError?.(why);
-          this.#finish("connection-lost");
+          this.#finish("connection-lost", true);
         }
       };
     });
+  }
+
+  /** True while the call's audio connection is up (or still coming up), whatever the signalling socket does. */
+  #audioAlive(): boolean {
+    const s = this.#pc?.connectionState;
+    return !!this.#pc && this.#onCall && s !== "failed" && s !== "closed";
+  }
+
+  /** Signalling dropped mid-call: open it again quietly, so the call (and the agent) carry on. */
+  #reconnect() {
+    if (this.#closed) return;
+    if (++this.#reconnects > MAX_SIGNALLING_RECONNECTS) {
+      this.#events.onError?.("Lost the connection to WhatsApp calls.");
+      this.#finish("connection-lost", true);
+      return;
+    }
+    const delay = Math.min(500 * this.#reconnects, 4000);
+    setTimeout(() => {
+      if (this.#closed) return;
+      this.#connect()
+        .then(() => (this.#reconnects = 0))
+        .catch(() => this.#reconnect());
+    }, delay);
   }
 
   async #bridge(outgoing: MediaStreamTrack) {
@@ -143,6 +174,18 @@ export class WhatsAppCallBridge {
     pc.ontrack = (e) => {
       this.#remote = e.streams[0] ?? new MediaStream([e.track]);
       this.#maybeAnswered();
+    };
+    // The real end of the audio: "failed" at once, "disconnected" only if it doesn't recover.
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (s === "connected" && this.#mediaLost) {
+        clearTimeout(this.#mediaLost);
+        this.#mediaLost = null;
+      } else if (s === "failed") {
+        this.#finish("connection-lost", true);
+      } else if (s === "disconnected" && !this.#mediaLost) {
+        this.#mediaLost = setTimeout(() => this.#finish("connection-lost", true), MEDIA_LOST_MS);
+      }
     };
     this.#watchMedia(pc);
     const offer = await pc.createOffer();
@@ -229,9 +272,14 @@ export class WhatsAppCallBridge {
     }
   }
 
-  #finish(reason: string | undefined) {
+  /** `hangUpRemote`: we are ending it on our side (lost connection), so end it on WhatsApp too, or the
+   * customer is left on a silent call. */
+  #finish(reason: string | undefined, hangUpRemote = false) {
     if (this.#closed) return;
+    const live = this.#state && LIVE.has(this.#state);
+    console.warn(`[WhatsApp call] ended: ${reason ?? "no reason"} (state ${this.#state}, audio ${this.#pc?.connectionState})`);
     this.close();
+    if (hangUpRemote && live) void this.#rest("callsHangUp").catch(() => {});
     this.#events.onEnded?.(reason);
   }
 
@@ -246,6 +294,8 @@ export class WhatsAppCallBridge {
   close() {
     this.#closed = true;
     this.#stopWatch();
+    if (this.#mediaLost) clearTimeout(this.#mediaLost);
+    this.#mediaLost = null;
     this.#send({ type: "stop" });
     this.#pc?.close();
     this.#pc = null;

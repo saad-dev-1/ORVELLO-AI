@@ -81,13 +81,75 @@ def test_urdu_greeting_spells_out_the_amount_and_includes_the_address():
 @pytest.mark.parametrize("yes", [
     "Yes, please confirm it.", "Yeah sure", "Okay, go ahead",
     # issue 2: Pakistani ways of saying yes
-    "Thank you", "Thanks", "Theek hai", "Okay ji", "Haan bhai", "Haan confirm karo", "Ji bilkul", "Shukriya",
-    "جی ہاں", "ٹھیک ہے", "شکریہ",
+    "Theek hai", "Okay ji", "Haan bhai", "Haan confirm karo", "Ji bilkul", "Haan ji, shukriya",
+    "جی ہاں", "ٹھیک ہے",
 ])
 def test_a_single_yes_confirms_the_order(yes):
     convo = run(talk(yes))
     assert convo.done and convo.state["outcome"] == "confirmed"
     assert len(agent_lines(convo)) == 2  # greeting + goodbye, nothing asked twice
+
+
+@pytest.mark.parametrize("filler", ["hmm", "Mhmm.", "Hmm, acha", "Thank you.", "Thanks", "Shukriya", "شکریہ", "ہمم", "uh"])
+def test_filler_never_decides_the_order(filler):
+    """A listening sound, or the "thank you" speech-to-text invents from line noise, is not a yes."""
+    convo = run(talk(filler))
+    assert not convo.done and convo.state["stage"] == "confirm_order"
+    assert convo.state["filler_count"] == 1 and convo.state["unclear_count"] == 0
+    assert convo.state["reply"] == "Shall I confirm your order, yes or no?"
+    run(convo.reply_to("Yes, confirm it"))
+    assert convo.state["outcome"] == "confirmed"
+
+
+def test_only_filler_ends_the_call_as_unreachable_never_cancelled():
+    convo = run(talk("hmm", "mhmm"))
+    assert not convo.done
+    run(convo.reply_to("hmm"))
+    assert convo.done and convo.state["outcome"] == "unreachable"
+
+
+def test_off_topic_reply_is_redirected_to_the_question():
+    convo = run(talk("Hello hello who is this speaking"))
+    assert not convo.done and convo.state["unclear_count"] == 1
+    assert convo.state["reply"].startswith("I'm calling from Noor Lifestyle only about your order.")
+    run(convo.reply_to("Yes, confirm it"))
+    assert convo.state["outcome"] == "confirmed"
+
+
+class _DoubtfulAnalyzer(RuleAnalyzer):
+    """The rule analyzer, but every yes / no is marked uncertain (as the LLM does for a mumbled reply)."""
+
+    async def analyze(self, **kw):
+        a = await super().analyze(**kw)
+        return a.model_copy(update={"certain": False}) if a.intent in ("confirm", "cancel") else a
+
+
+@pytest.mark.parametrize("weak", ["ok", "Okay.", "hmm ok", "theek"])
+def test_a_lone_ok_is_checked_once_before_confirming(weak):
+    convo = run(talk(weak))
+    assert not convo.done and convo.state["stage"] == "verify"
+    run(convo.reply_to("Haan ji"))
+    assert convo.state["outcome"] == "confirmed"
+
+
+def test_a_doubtful_yes_is_checked_once_before_confirming():
+    convo = run(talk("ok", analyzer=_DoubtfulAnalyzer()))
+    assert not convo.done and convo.state["stage"] == "verify" and convo.state["pending"] == "confirmed"
+    assert convo.state["reply"].startswith("Just to be sure, shall I confirm")
+    run(convo.reply_to("Yes"))
+    assert convo.done and convo.state["outcome"] == "confirmed"
+
+
+def test_no_to_the_check_does_not_confirm():
+    convo = run(talk("ok", "No", analyzer=_DoubtfulAnalyzer()))
+    assert not convo.done and convo.state["stage"] == "clarify_no"
+
+
+def test_a_doubtful_cancel_is_checked_and_no_keeps_the_order():
+    convo = run(talk("cancel", analyzer=_DoubtfulAnalyzer()))
+    assert convo.state["stage"] == "verify" and convo.state["pending"] == "cancelled"
+    run(convo.reply_to("No"))
+    assert not convo.done and convo.state["stage"] == "confirm_order"
 
 
 @pytest.mark.parametrize("no", ["No, cancel it.", "I don't want it anymore", "Nahi cancel", "nahi chahiye", "کینسل کر دیں"])
@@ -121,14 +183,30 @@ def test_no_to_a_read_back_address_asks_again_instead_of_cancelling():
     assert not convo.done and convo.state["stage"] == "collect_address"
 
 
-def test_callback_and_wrong_number():
-    assert run(talk("abhi busy hoon baad mein call karein")).state["outcome"] == "callback"
-    assert run(talk("wrong number hai")).state["outcome"] == "wrong_number"
+def test_callback_and_wrong_number_are_checked_before_hanging_up():
+    convo = run(talk("abhi busy hoon baad mein call karein"))
+    assert not convo.done and convo.state["pending"] == "callback"
+    run(convo.reply_to("Haan ji"))
+    assert convo.state["outcome"] == "callback"
+
+    convo = run(talk("wrong number hai"))
+    assert not convo.done and convo.state["pending"] == "wrong_number"
+    run(convo.reply_to("wrong number hai"))
+    assert convo.state["outcome"] == "wrong_number"
 
 
-def test_two_unclear_replies_end_the_call():
-    convo = run(talk("ہمم"))
+def test_no_to_call_back_later_carries_on_with_the_order():
+    convo = run(talk("abhi busy hoon baad mein call karein", "Nahi"))
+    assert not convo.done and convo.state["stage"] == "confirm_order"
+    run(convo.reply_to("Haan confirm kar dein"))
+    assert convo.state["outcome"] == "confirmed"
+
+
+def test_three_unclear_replies_end_the_call():
+    convo = run(talk("…"))
     assert not convo.done and convo.state["unclear_count"] == 1
+    run(convo.reply_to("…"))
+    assert not convo.done and convo.state["unclear_count"] == 2
     run(convo.reply_to("…"))
     assert convo.done and convo.state["outcome"] == "unreachable"
 

@@ -16,6 +16,13 @@ The opening line reads items, amount AND delivery address (in short sentences wi
 
 Once the customer has agreed, the agent never asks them to confirm again.
 Outcomes: confirmed · cancelled · callback · wrong_number · unreachable
+
+Guards against deciding on the wrong words:
+  * filler ("hmm", "mhmm", a lone "thank you") never decides anything; the agent just asks again.
+  * off-topic or unclear replies get a polite redirect; only MAX_UNCLEAR of them in a row end the call
+    (as "unreachable", which schedules a retry; it never cancels the order).
+  * a doubtful yes/no, "call me later" and "wrong number" are checked once (stage `verify`) before the
+    order is changed or the call is ended.
 """
 
 import operator
@@ -31,10 +38,11 @@ from ..orvello import OrderInfo
 from . import script
 from .analyzer import Analyzer, TurnAnalysis
 
-Stage = Literal["greeting", "confirm_order", "clarify_no", "confirm_address", "collect_address", "done"]
+Stage = Literal["greeting", "confirm_order", "clarify_no", "confirm_address", "collect_address", "verify", "done"]
 Outcome = Literal["confirmed", "cancelled", "callback", "wrong_number", "unreachable"]
 
-MAX_UNCLEAR = 2
+MAX_UNCLEAR = 3  # off-topic / not understood replies in a row before the call ends (and is retried later)
+MAX_FILLER = 3   # "hmm"-only replies in a row before the call ends (and is retried later)
 _EXPLICIT_CANCEL = re.compile(
     r"(cancel|کینسل|منسوخ|don'?t want|nahi chahiye|nahin chahiye|نہیں چاہیے|mat bhej|نہ بھیج)", re.I
 )
@@ -54,6 +62,9 @@ class CallState(TypedDict, total=False):
     new_address: str | None
     agreed: bool                # customer already said yes to the order
     unclear_count: int
+    filler_count: int
+    pending: Outcome | None     # in stage `verify`: the outcome waiting for a second "yes"
+    resume_stage: Stage | None  # in stage `verify`: where the conversation goes back to on "no"
     llm_ms: int
     history: Annotated[list[dict[str, str]], operator.add]
 
@@ -68,7 +79,7 @@ def _script(state: CallState):
 
 async def greet(state: CallState) -> dict[str, Any]:
     line = _script(state).greeting(state["order"], state["store"], recorded=state.get("recorded", False))
-    return {"stage": "confirm_order", "reply": line, "unclear_count": 0, "agreed": False,
+    return {"stage": "confirm_order", "reply": line, "unclear_count": 0, "filler_count": 0, "agreed": False,
             "history": [{"role": "agent", "text": script.plain(line)}]}
 
 
@@ -98,6 +109,35 @@ def _confirmed(state: CallState, before: str = "", **extra: Any) -> dict[str, An
     return done
 
 
+def _verify(state: CallState, pending: Outcome, stage: str) -> dict[str, Any]:
+    """Ask once more before an outcome that changes the order or ends the call."""
+    return {"stage": "verify", "pending": pending, "resume_stage": stage, "reply": _script(state).verify(pending)}
+
+
+def _from_verify(state: CallState, a: TurnAnalysis) -> dict[str, Any] | None:
+    """The answer to the "just to be sure…" question. None: not a yes/no, handle it as a normal turn."""
+    pending, back = state.get("pending"), state.get("resume_stage") or "confirm_order"
+    lines = _script(state)
+    same = {"callback": "callback_later", "wrong_number": "wrong_person"}.get(pending or "")
+    if a.intent == "confirm" or same and a.intent == same:
+        return _confirmed(state) if pending == "confirmed" else _finish(state, pending)
+    if a.intent == "cancel":
+        if pending == "confirmed":  # "no, don't confirm": cancel, or a different address?
+            return {"stage": "clarify_no", "reply": lines.clarify_no()}
+        if pending == "cancelled":  # "no, don't cancel": back to confirming it
+            return {"stage": "confirm_order", "reply": lines.reask("confirm_order")}
+        return {"stage": back, "reply": lines.carry_on(back)}  # not a callback / wrong number after all
+    if a.intent == "hold":
+        return {"reply": lines.hold()}
+    if a.intent in ("filler", "unclear", "off_topic"):  # still waiting for that yes or no
+        key, limit = ("filler_count", MAX_FILLER) if a.intent == "filler" else ("unclear_count", MAX_UNCLEAR)
+        n = state.get(key, 0) + 1
+        out = _finish(state, "unreachable") if n >= limit else {"reply": lines.verify(pending)}
+        out[key] = n
+        return out
+    return None
+
+
 async def decide(state: CallState) -> dict[str, Any]:
     a = state["analysis"] or TurnAnalysis(intent="unclear")
     stage = state["stage"]
@@ -105,22 +145,28 @@ async def decide(state: CallState) -> dict[str, Any]:
     lines = _script(state)
     agreed = bool(state.get("agreed")) or (
         stage == "confirm_order"
-        and (a.intent == "confirm" or a.agrees and a.intent in ("change_phone", "change_address"))
+        and (a.intent == "confirm" and a.certain or a.agrees and a.intent in ("change_phone", "change_address"))
     )
     state = {**state, "agreed": agreed}
 
-    update: dict[str, Any]
-    if a.intent == "wrong_person":
-        update = _finish(state, "wrong_number")
+    update: dict[str, Any] | None = _from_verify(state, a) if stage == "verify" else None
+    if update is None and stage == "verify":
+        stage = state.get("resume_stage") or "confirm_order"  # they said something else: carry on from there
+        state = {**state, "stage": stage}
+
+    if update is not None:
+        pass
+    elif a.intent == "wrong_person":
+        update = _verify(state, "wrong_number", stage)
     elif a.intent == "callback_later":
-        update = _finish(state, "callback")
+        update = _verify(state, "callback", stage)
     elif a.intent == "cancel" and stage == "confirm_order" and not _EXPLICIT_CANCEL.search(text):
         # The question included the address, so a bare "no" could mean either — ask which.
         update = {"stage": "clarify_no", "reply": lines.clarify_no()}
     elif a.intent == "cancel" and stage == "confirm_address" and not _EXPLICIT_CANCEL.search(text):
         update = {"stage": "collect_address", "reply": lines.ask_new_address()}  # the new address was misheard
     elif a.intent == "cancel":
-        update = _finish(state, "cancelled")
+        update = _finish(state, "cancelled") if a.certain else _verify(state, "cancelled", stage)
     elif a.intent == "change_address" or stage == "collect_address" and a.new_address:
         if a.new_address:
             update = {"stage": "confirm_address", "new_address": a.new_address,
@@ -132,18 +178,30 @@ async def decide(state: CallState) -> dict[str, Any]:
         redirect = lines.phone_redirect()
         update = _confirmed(state, redirect) if agreed else {"reply": f"{redirect} {lines.reask(stage)}"}
     elif a.intent == "confirm" and stage in ("confirm_order", "confirm_address", "clarify_no"):
-        update = _confirmed(state)
+        update = _confirmed(state) if a.certain or agreed else _verify(state, "confirmed", stage)
     elif a.intent == "hold":
         update = {"reply": lines.hold()}  # wait for the rest; not counted as unclear
     elif a.intent == "question":
         update = {"reply": f"{lines.speakable(a.answer or '')} {lines.reask(stage)}".strip()}
+    elif a.intent == "filler":
+        # "hmm" / "mhmm" / a lone "thank you": they are listening, not answering. Ask again, decide nothing.
+        fillers = state.get("filler_count", 0) + 1
+        update = _finish(state, "unreachable") if fillers >= MAX_FILLER else {"reply": lines.after_filler(stage)}
+        update["filler_count"] = fillers
     else:
         unclear = state.get("unclear_count", 0) + 1
-        update = _finish(state, "unreachable") if unclear >= MAX_UNCLEAR else {"reply": lines.not_understood(stage)}
+        if unclear >= MAX_UNCLEAR:
+            update = _finish(state, "unreachable")
+        elif a.intent == "off_topic":
+            update = {"reply": lines.off_topic(stage, state["store"])}
+        else:
+            update = {"reply": lines.not_understood(stage)}
         update["unclear_count"] = unclear
 
-    if a.intent != "unclear" and "unclear_count" not in update:
+    if a.intent not in ("unclear", "off_topic") and "unclear_count" not in update:
         update["unclear_count"] = 0
+    if a.intent != "filler" and "filler_count" not in update:
+        update["filler_count"] = 0
     update["agreed"] = agreed
     update["customer_text"] = None
     update["history"] = [{"role": "agent", "text": script.plain(update["reply"])}]

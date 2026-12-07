@@ -166,7 +166,8 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           <p className="text-sm text-slate-500">
             Last {days} days · {o.total} orders
           </p>
-          <div className="mt-4">
+          {/* The chart fills its parent's height on wide screens, so the parent needs a fixed one. */}
+          <div className="mt-4 h-72">
             <OrdersChart data={perDay} />
           </div>
         </section>

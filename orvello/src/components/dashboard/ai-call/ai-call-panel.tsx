@@ -94,6 +94,8 @@ const INTENT_LABEL: Record<string, string> = {
   callback_later: "Call back later",
   wrong_person: "Wrong person",
   hold: "Asked to wait",
+  filler: "Just listening (hmm)",
+  off_topic: "Off topic",
   unclear: "Not understood",
 };
 
@@ -102,6 +104,7 @@ const STAGE_LABEL: Record<string, string> = {
   clarify_no: "Cancel or change?",
   collect_address: "Taking the new address",
   confirm_address: "Checking the new address",
+  verify: "Double-checking",
   done: "Decision made",
 };
 

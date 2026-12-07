@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     customer_language: str = "auto"       # auto = detect each reply and answer in that language | en | ur
 
     # --- LLM (LangGraph brain) -------------------------------------------------
+    # auto = OpenAI when OPENAI_API_KEY is set, otherwise Groq. The other one (if its key is set) is the backup,
+    # and keyword rules are the last resort, so a call never stalls.
+    llm_provider: str = "auto"            # auto | openai | groq
+    openai_api_key: str = ""
+    openai_model: str = "gpt-6-luna"
+    openai_reasoning_effort: str = "none"  # fast mode: no extra thinking on this short task
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
 
@@ -67,7 +73,14 @@ class Settings(BaseSettings):
 
     @property
     def llm_enabled(self) -> bool:
-        return bool(self.groq_api_key)
+        return bool(self.openai_api_key or self.groq_api_key)
+
+    @property
+    def llm_order(self) -> list[str]:
+        """LLM providers to try, main one first (only those with a key)."""
+        available = [p for p, key in (("openai", self.openai_api_key), ("groq", self.groq_api_key)) if key]
+        first = self.llm_provider.strip().lower()
+        return sorted(available, key=lambda p: p != first) if first in available else available
 
     @property
     def tts_enabled(self) -> bool:

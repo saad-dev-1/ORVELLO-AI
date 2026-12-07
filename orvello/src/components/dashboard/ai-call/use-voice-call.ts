@@ -42,7 +42,11 @@ const MIN_THRESHOLD = 0.012;
 const MAX_THRESHOLD = 0.06;
 const SPEECH_START_MS = 120;
 const SPEECH_END_SILENCE_MS = 1000;
-const BARGE_IN_MS = 300;
+// The customer must talk this long over the agent before it stops. Shorter sounds are "hmm" / "ji" while
+// listening (or the agent's own voice echoing back on a WhatsApp call), not an interruption.
+const BARGE_IN_MS = 750;
+// While the agent talks, speech must be this much louder than the noise floor to count (echo guard).
+const AGENT_TALKING_FACTOR = 3.5;
 
 export function useVoiceCall(orderId: number) {
   const [phase, setPhase] = useState<CallPhase>("idle");
@@ -139,7 +143,7 @@ export function useVoiceCall(orderId: number) {
       const v = vad.current;
       const now = performance.now();
       const agentTalking = isPlaying();
-      const threshold = Math.min(MAX_THRESHOLD, Math.max(MIN_THRESHOLD, v.noise * 3)) * (agentTalking ? 2.5 : 1);
+      const threshold = Math.min(MAX_THRESHOLD, Math.max(MIN_THRESHOLD, v.noise * 3)) * (agentTalking ? AGENT_TALKING_FACTOR : 1);
       // Learn the room's noise only from quiet frames. Updating it while the customer talks made the
       // threshold chase their voice, and speech was dropped as "silence" within a few frames.
       if (!v.inSpeech && !v.voiceStart && !agentTalking && rms < threshold) v.noise = v.noise * 0.98 + rms * 0.02;

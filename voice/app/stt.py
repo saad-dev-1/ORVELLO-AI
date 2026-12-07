@@ -44,9 +44,20 @@ _LANG = {"en": "en", "english": "en", "ur": "ur", "urdu": "ur"}
 _FOREIGN_SCRIPT = re.compile(r"[^\u0000-\u024F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF\u2000-\u206F\s]")
 
 
-# What Whisper invents for speech it can't make out (often a short Urdu phrase). "Thank you" is not here:
-# customers really say it, and it means yes.
+# What Whisper invents for speech it can't make out (often a short Urdu phrase). A lone "thank you" is not
+# here because customers really say it; the analyzer treats it as filler, so it never confirms an order.
 _HALLUCINATIONS = {"you", "thanks for watching", "thank you for watching", "subscribe", "bye"}
+
+# Whisper's own signal that a segment was not speech: high no-speech probability AND low confidence
+# (the same rule Whisper uses to skip silent windows). Phone-line noise otherwise becomes "Thank you." / "شکریہ".
+NO_SPEECH_PROB = 0.6
+MIN_AVG_LOGPROB = -1.0
+
+
+def _is_speech(no_speech_prob: float | None, avg_logprob: float | None) -> bool:
+    if no_speech_prob is None or avg_logprob is None:
+        return True
+    return not (no_speech_prob > NO_SPEECH_PROB and avg_logprob < MIN_AVG_LOGPROB)
 
 
 def _needs_urdu_retry(text: str, detected: str | None) -> bool:
@@ -150,7 +161,9 @@ class WhisperSTT:
             condition_on_previous_text=False,
             initial_prompt=PROMPTS.get(lang) if lang else None,  # a prompt skews auto-detection
         )
-        text = " ".join(s.text.strip() for s in segments).strip()
+        text = " ".join(
+            s.text.strip() for s in segments if _is_speech(s.no_speech_prob, s.avg_logprob)
+        ).strip()
         detected = _LANG.get(lang or info.language)
         if lang is None and _needs_urdu_retry(text, detected):
             return self.transcribe_sync(pcm16, "ur")  # Hindi / Punjabi label on Urdu speech
@@ -202,7 +215,14 @@ class GroqWhisperSTT:
         )
         r.raise_for_status()
         body = r.json()
-        text = (body.get("text") or "").strip()
+        segments = body.get("segments")
+        if segments:
+            text = " ".join(
+                (s.get("text") or "").strip() for s in segments
+                if _is_speech(s.get("no_speech_prob"), s.get("avg_logprob"))
+            ).strip()
+        else:
+            text = (body.get("text") or "").strip()
         detected = _LANG.get(lang or (body.get("language") or "").lower())
         if lang is None and _needs_urdu_retry(text, detected):
             return await self.transcribe(pcm16, "ur")  # Hindi / Punjabi label on Urdu speech
@@ -213,13 +233,16 @@ class GroqWhisperSTT:
 
 
 class SpeechToText:
-    """STT_PROVIDER=auto: local faster-whisper when it loads, otherwise Groq Whisper (if a key is set)."""
+    """STT_PROVIDER=auto: local faster-whisper when it loads, otherwise Groq Whisper (if a key is set).
+    STT_PROVIDER=groq: only Groq Whisper large-v3 over the API (far better on phone audio, free tier);
+    no local model is loaded, so the laptop's CPU stays free."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
         provider = settings.stt_provider
-        self.local = WhisperSTT(settings) if provider in ("auto", "faster-whisper") else None
         self.cloud = GroqWhisperSTT(settings) if provider in ("auto", "groq") and settings.groq_api_key else None
+        self.prefer_cloud = provider == "groq" and self.cloud is not None
+        self.local = WhisperSTT(settings) if provider in ("auto", "faster-whisper") else None
 
     @property
     def _local_failed(self) -> bool:
@@ -227,6 +250,8 @@ class SpeechToText:
 
     @property
     def name(self) -> str:
+        if self.prefer_cloud:
+            return "groq-whisper"
         if self.local and self.local.ready:
             return "faster-whisper"
         if self.local and not self._local_failed:
@@ -235,7 +260,7 @@ class SpeechToText:
 
     @property
     def ready(self) -> bool:
-        return bool((self.local and self.local.ready) or (self.cloud and self._local_failed))
+        return self.prefer_cloud or bool((self.local and self.local.ready) or (self.cloud and self._local_failed))
 
     @property
     def error(self) -> str | None:
@@ -246,6 +271,15 @@ class SpeechToText:
             self.local.preload()
 
     async def transcribe(self, pcm16: bytes) -> str:
+        if self.prefer_cloud:
+            try:
+                return await self.cloud.transcribe(pcm16)
+            except Exception as exc:  # one retry for a network blip, then tell the dashboard
+                log.warning("Groq Whisper failed, retrying once: %s", str(exc)[:200])
+                try:
+                    return await self.cloud.transcribe(pcm16)
+                except Exception as again:
+                    raise STTUnavailable(f"Groq Whisper failed: {again}") from again
         if self.local and not self.local.ready and self.local.error is None:
             # First call while the local model is still probing: wait for it instead of guessing.
             try:

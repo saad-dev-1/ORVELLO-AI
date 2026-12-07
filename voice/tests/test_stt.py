@@ -30,3 +30,13 @@ def test_normal_transcripts_are_kept(text, detected):
 def test_heard_is_a_string_that_remembers_its_language():
     heard = Heard("جی ہاں", "ur")
     assert heard == "جی ہاں" and heard.language == "ur" and heard.split() == ["جی", "ہاں"]
+
+
+def test_noise_segments_are_dropped_before_they_become_words():
+    """Phone-line noise that Whisper writes as "Thank you." has a high no-speech probability and low confidence."""
+    from app.stt import _is_speech
+
+    assert not _is_speech(0.9, -1.4)       # noise: dropped
+    assert _is_speech(0.9, -0.3)           # confident words despite a quiet start: kept
+    assert _is_speech(0.1, -1.4)           # unsure words, but clearly speech: kept
+    assert _is_speech(None, None)          # provider gave no scores: kept
