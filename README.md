@@ -72,6 +72,9 @@ Nothing runs on the laptop itself: speech-to-text, the LLM and the voice are all
 4. `cd orvello; npm.cmd run dev`
 5. Optional, WhatsApp: `cd backend; php artisan whatsapp:run` (see below)
 
+Or start steps 2–5 at once, each in its own window (MySQL must already be running):
+`powershell -ExecutionPolicy Bypass -File .\start-all.ps1`
+
 Then open http://localhost:3000 for the store and http://localhost:3000/dashboard for the dashboard
 (demo sign-in `demo@orvello.ai` / `orvello-demo`). Open an order and press **Start AI call** (browser test) or
 **Call on WhatsApp**.
