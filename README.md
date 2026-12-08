@@ -16,7 +16,7 @@ In `php.ini` turn on `extension=pdo_mysql`, set `curl.cainfo` / `openssl.cafile`
 `upload_max_filesize` and `post_max_size` to `64M` so call recordings can be saved.
 
 ```powershell
-git clone https://github.com/muhammadanas-95/call-automation.git
+git clone https://github.com/saad-dev-1/call-automation.git
 cd call-automation
 
 # 1. Backend (Laravel)
@@ -115,6 +115,12 @@ GREEN_API_TOKEN=...
 
 and keep `php artisan whatsapp:run` running: it sends queued messages, reads replies and sends reminders (no
 public URL needed). Checkout only queues the messages, so placing an order never waits on WhatsApp.
+
+**WhatsApp calls** (the dashboard's **Call on WhatsApp** button) use GREEN-API Calls (beta), which the free
+Developer plan does not include: the call fails with `callsDial failed (403): Method is not allowed. Upgrade your
+tariff plan`. Upgrade the instance's plan to use it; messages keep working on the free plan, and **Start AI call**
+tests the same agent in the browser at no cost. The customer's number must be a different one from the number
+linked to the instance.
 
 ## Demo data
 
