@@ -22,9 +22,11 @@ class OrderStatsService
     {
         $hours = $this->offsetHours();
 
-        return DB::connection()->getDriverName() === 'sqlite'
-            ? "date(created_at, '+{$hours} hours')"
-            : "DATE(DATE_ADD(created_at, INTERVAL {$hours} HOUR))";
+        return match (DB::connection()->getDriverName()) {
+            'sqlite' => "date(created_at, '+{$hours} hours')",
+            'pgsql' => "DATE(created_at + INTERVAL '{$hours} hours')",
+            default => "DATE(DATE_ADD(created_at, INTERVAL {$hours} HOUR))",
+        };
     }
 
     private function localNow(): CarbonImmutable

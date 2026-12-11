@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Services\OrderService;
 use App\Services\WhatsApp\GreenApiGateway;
 use App\Services\WhatsApp\WhatsAppService;
+use App\Support\PrepareDemoDatabase;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -41,5 +42,10 @@ class AppServiceProvider extends ServiceProvider
 
             return Limit::perMinute(10)->by($client);
         });
+
+        // Hosted demo (Vercel): migrate, seed and refresh the demo data on its own.
+        if (config('orvello.prepare_demo') && ! $this->app->runningInConsole()) {
+            PrepareDemoDatabase::run();
+        }
     }
 }

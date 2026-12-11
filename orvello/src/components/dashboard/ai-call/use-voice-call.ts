@@ -269,7 +269,9 @@ export function useVoiceCall(orderId: number) {
       setPhase("connecting");
       try {
         if (channel === "browser") {
-          const { url } = await startAiCall(orderId, lang);
+          const call = await startAiCall(orderId, lang);
+          if ("offline" in call) throw new Error(call.offline);
+          const { url } = call;
           const mic = await navigator.mediaDevices.getUserMedia({
             audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
           });
@@ -283,6 +285,7 @@ export function useVoiceCall(orderId: number) {
 
         // WhatsApp: ring the customer; the agent starts talking once they pick up.
         const setup = await startWhatsAppCall(orderId, lang);
+        if ("offline" in setup) throw new Error(setup.offline);
         const audio = new AudioContext();
         ctx.current = audio;
         await audio.resume();

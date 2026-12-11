@@ -27,13 +27,22 @@ export async function setOrderStatus(formData: FormData) {
   revalidatePath("/dashboard", "layout");
 }
 
+/** Why a call cannot start here. Returned, not thrown: Next.js hides thrown messages in production. */
+export interface CallOffline {
+  offline: string;
+}
+
+const VOICE_OFFLINE =
+  "Live AI calls are off in this online demo: the voice agent is a separate Python service that runs locally. Open any order to read the transcripts of earlier calls.";
+
 /** Returns a WebSocket URL with a 10-minute signed token for a browser test call. */
-export async function startAiCall(orderId: number, lang: "en" | "ur" = "en"): Promise<{ url: string }> {
+export async function startAiCall(orderId: number, lang: "en" | "ur" = "en"): Promise<{ url: string } | CallOffline> {
   await requireSession();
   if (!Number.isInteger(orderId) || orderId < 1) throw new Error("Invalid order");
   const order = await getOrder(orderId);
   if (!order) throw new Error("Order not found");
   if (order.held) throw new Error("This order is on hold. Release it first.");
+  if (process.env.NODE_ENV === "production" && !process.env.VOICE_WS_URL) return { offline: VOICE_OFFLINE };
   return { url: voiceSocketUrl(order.id, lang === "ur" ? "ur" : "en") };
 }
 
@@ -47,12 +56,17 @@ export interface WhatsAppCallSetup {
 }
 
 /** Same checks as a browser call, plus what the browser needs to ring the customer on WhatsApp. */
-export async function startWhatsAppCall(orderId: number, lang: "en" | "ur" = "en"): Promise<WhatsAppCallSetup> {
-  const { url } = await startAiCall(orderId, lang);
+export async function startWhatsAppCall(
+  orderId: number,
+  lang: "en" | "ur" = "en",
+): Promise<WhatsAppCallSetup | CallOffline> {
+  const call = await startAiCall(orderId, lang);
+  if ("offline" in call) return call;
+  const { url } = call;
   const apiUrl = process.env.GREEN_API_URL;
   const idInstance = process.env.GREEN_API_INSTANCE_ID;
   const apiTokenInstance = process.env.GREEN_API_TOKEN;
-  if (!apiUrl || !idInstance || !apiTokenInstance) throw new Error("WhatsApp calls are not configured.");
+  if (!apiUrl || !idInstance || !apiTokenInstance) return { offline: "WhatsApp calls are not set up in this demo." };
 
   const order = await getOrder(orderId);
   const digits = (order?.phone ?? "").replace(/\D/g, "");

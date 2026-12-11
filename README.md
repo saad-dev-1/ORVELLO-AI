@@ -2,11 +2,19 @@
 
 AI-powered COD order confirmation for Pakistani e-commerce.
 
+**Live demo:** [orvello-ai.vercel.app](https://orvello-ai.vercel.app) (store) · [dashboard](https://orvello-ai.vercel.app/login), the demo account is filled in for you.
+The online demo runs the store, the dashboard and the API (Vercel + Neon Postgres) with a month of sample orders and call transcripts that refresh daily. Live AI calls need the voice agent, which runs locally (see below).
+
 | Folder | What | Port |
 |---|---|---|
 | [`backend/`](backend/README.md) | Laravel 12 API + MySQL: catalog, orders, status, activity | 8000 |
 | [`orvello/`](orvello/README.md) | Next.js: storefront + merchant dashboard (incl. the AI call UI) | 3000 |
 | [`voice/`](voice/README.md) | FastAPI voice agent: Groq Whisper → LangGraph (OpenAI GPT-6 Luna, Groq backup) → ElevenLabs | 8001 |
+
+## Hosting the demo on Vercel
+
+- `backend/` is the Vercel project **orvello-api** (vercel-php, Neon Postgres). It reads `DATABASE_URL_UNPOOLED` from the Neon integration, and on the first request of a new instance it migrates, seeds an empty database and refreshes demo data older than a day (`App\Support\PrepareDemoDatabase`).
+- `orvello/` is the Vercel project **orvello-ai** with `ORVELLO_API_URL`, `ORVELLO_DASHBOARD_TOKEN` (same as the API), `SESSION_SECRET` and `SITE_URL`. Without `VOICE_WS_URL` the call panel explains that live calls are off.
 
 ## First-time setup (after cloning)
 

@@ -8,6 +8,9 @@ return [
     */
     'dashboard_token' => env('ORVELLO_DASHBOARD_TOKEN'),
 
+    // Migrate, seed and refresh the demo on the first request of an instance (see App\Support\PrepareDemoDatabase).
+    'prepare_demo' => (bool) env('ORVELLO_PREPARE_DEMO', (bool) env('VERCEL')),
+
     'orders' => [
         'number_prefix' => env('ORVELLO_ORDER_PREFIX', 'NR-'),
         'number_offset' => 10240,

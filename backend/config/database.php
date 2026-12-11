@@ -86,7 +86,8 @@ return [
 
         'pgsql' => [
             'driver' => 'pgsql',
-            'url' => env('DB_URL'),
+            // Neon on Vercel provides DATABASE_URL_UNPOOLED; the pooler breaks database cache locks.
+            'url' => env('DB_URL', env('DATABASE_URL_UNPOOLED')),
             'host' => env('DB_HOST', '127.0.0.1'),
             'port' => env('DB_PORT', '5432'),
             'database' => env('DB_DATABASE', 'laravel'),
